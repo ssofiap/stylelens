@@ -1,0 +1,15 @@
+image:
+  repository: ghcr.io/ssofiap/stylelens
+  tag: "" # required: sha-xxxxxxx
+model:
+  name: stylelens-clip
+  version: "" # required: registry version N -> builds catalog_vN
+promote: false # true repoints the `catalog` alias to catalog_vN after verification
+mlflowUri: http://host.docker.internal:5000
+qdrantUrl: http://qdrant:6333
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 2Gi

@@ -30,8 +30,10 @@ class FakeResult:
 class FakeQdrant:
     def __init__(self):
         self.query = None
+        self.collection = None
 
     def query_points(self, collection, query, limit):
+        self.collection = collection
         self.query = np.asarray(query)
         return FakeResult([Hit(i, 0.9 - 0.01 * i) for i in range(limit)])
 
@@ -42,7 +44,8 @@ def client(monkeypatch):
     monkeypatch.setitem(m.state, "sess", FakeSession())
     monkeypatch.setitem(m.state, "input", "x")
     monkeypatch.setitem(m.state, "qdrant", q)
-    monkeypatch.setitem(m.state, "version", "test")
+    monkeypatch.setitem(m.state, "version", "3")
+    monkeypatch.setitem(m.state, "collection", "catalog_v3")
     # No with: lifespan does not run, so no MLflow/Qdrant connection is attempted.
     return TestClient(m.app), q
 
@@ -55,7 +58,26 @@ def png_bytes(w=300, h=200):
 
 def test_healthz_reports_version(client):
     c, _ = client
-    assert c.get("/healthz").json() == {"status": "ok", "model_version": "test"}
+    assert c.get("/healthz").json() == {
+        "status": "ok",
+        "model_version": "3",
+        "collection": "catalog_v3",
+    }
+
+
+@pytest.mark.parametrize(
+    ("version", "override", "expected"),
+    [("7", None, "catalog_v7"), ("local", None, "catalog"), ("7", "custom", "custom")],
+)
+def test_collection_follows_model_version(version, override, expected):
+    assert m.collection_for(version, override) == expected
+
+
+def test_search_queries_the_models_own_collection(client):
+    # Never the moving `catalog` alias: that would mix vector spaces after a promotion.
+    c, q = client
+    c.post("/search", files={"file": ("a.png", png_bytes(), "image/png")})
+    assert q.collection == "catalog_v3"
 
 
 def test_search_returns_k_and_normalizes_query(client):

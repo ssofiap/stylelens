@@ -18,7 +18,7 @@ MODEL_PATH = os.getenv("MODEL_PATH")  # dev override: skip the registry
 MODEL_ALIAS = os.getenv("MODEL_ALIAS", "champion")
 MODEL_VERSION = os.getenv("MODEL_VERSION")  # if set, pins a version, ignores alias
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
-COLLECTION = os.getenv("COLLECTION", "catalog")  # an alias, later
+COLLECTION = os.getenv("COLLECTION")  # override; default is derived from the model version
 MODEL_INFO = Info("stylelens_model", "Loaded embedding model")
 
 LAT = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5)
@@ -33,6 +33,18 @@ TOP1 = Histogram(
 state = {}
 
 
+def collection_for(version: str, override: str | None = None) -> str:
+    """The collection whose vectors live in this model's embedding space.
+
+    Model and collection are resolved together and never independently: a query embedded
+    with model N must search catalog_vN. Querying the moving `catalog` alias instead would
+    silently mix vector spaces the moment the indexer promotes a new version.
+    """
+    if override:
+        return override
+    return "catalog" if version == "local" else f"catalog_v{version}"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if MODEL_PATH:
@@ -40,10 +52,16 @@ async def lifespan(app: FastAPI):
     else:
         path, version = resolve(MODEL_ALIAS, MODEL_VERSION)
     state["version"] = str(version)
-    MODEL_INFO.info({"name": MODEL_NAME, "version": state["version"]})
+    state["collection"] = collection_for(state["version"], COLLECTION)
+    state["qdrant"] = QdrantClient(url=QDRANT_URL)
+    if not state["qdrant"].collection_exists(state["collection"]):
+        # Fail startup rather than serve from the wrong (or no) index.
+        raise RuntimeError(f"collection {state['collection']!r} not found; run the indexer first")
+    MODEL_INFO.info(
+        {"name": MODEL_NAME, "version": state["version"], "collection": state["collection"]}
+    )
     state["sess"] = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
     state["input"] = state["sess"].get_inputs()[0].name
-    state["qdrant"] = QdrantClient(url=QDRANT_URL)
     state["sess"].run(None, {state["input"]: np.zeros((1, 3, 224, 224), np.float32)})  # warm-up
     yield
 
@@ -53,7 +71,11 @@ app = FastAPI(title="StyleLens", lifespan=lifespan)
 
 @app.get("/healthz")
 def healthz():
-    return {"status": "ok", "model_version": state.get("version")}
+    return {
+        "status": "ok",
+        "model_version": state.get("version"),
+        "collection": state.get("collection"),
+    }
 
 
 @app.get("/metrics")
@@ -78,7 +100,7 @@ def search(
     v = state["sess"].run(None, {state["input"]: x})[0][0]
     v = v / np.linalg.norm(v)  # must match the indexer
     t2 = time.perf_counter()
-    hits = state["qdrant"].query_points(COLLECTION, query=v.tolist(), limit=k).points
+    hits = state["qdrant"].query_points(state["collection"], query=v.tolist(), limit=k).points
     t3 = time.perf_counter()
 
     EMBED_S.observe(t2 - t1)

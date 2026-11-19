@@ -1,0 +1,5 @@
+apiVersion: v2
+name: stylelens-indexer
+description: One-shot Job that embeds the catalog with registry model version N into catalog_vN
+version: 0.1.0
+appVersion: "0.1.0"

@@ -32,8 +32,10 @@ spec:
               value: {{ required "model.version is required" .Values.model.version | quote }}
             - name: QDRANT_URL
               value: {{ .Values.qdrantUrl | quote }}
+            {{- with .Values.collection }}
             - name: COLLECTION
-              value: {{ .Values.collection | quote }}
+              value: {{ . | quote }}
+            {{- end }}
           startupProbe:
             httpGet:
               path: /healthz

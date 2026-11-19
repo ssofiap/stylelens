@@ -7,7 +7,7 @@ model:
   version: "" # required: champion alias resolved at deploy time
 mlflowUri: http://host.docker.internal:5000
 qdrantUrl: http://qdrant:6333
-collection: catalog
+collection: "" # empty = catalog_v{model.version}, the collection built by that model
 service:
   nodePort: 30080
 resources:
