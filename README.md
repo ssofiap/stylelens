@@ -8,8 +8,6 @@ Fashion visual search with a production-style ML lifecycle: model registry, CI e
 
 Upload a clothing photo and get the most visually similar catalog items back.
 
-The focus is the MLOps around the model, not the model itself:
-
 - Versioned embedding models in an MLflow registry (`champion` / `candidate` aliases)
 - CI that blocks promotion if retrieval quality or latency regresses
 - Zero-downtime embedding-model upgrades via Qdrant collection aliases, with rollback
@@ -75,7 +73,71 @@ stylelens/
 ```
 
 ## quickstart ⭑.ᐟ
-**TBD.**
+ Runs locally with Docker Compose. Commands are for Windows PowerShell, from the repo root. The Helm charts in `deploy/` are still in progress.
+
+**Prerequisites:** Python 3.12+, Docker Desktop
+
+**1. Install**
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt -r requirements-dev.txt
+pip install torch open_clip_torch onnx pandas   # export and evaluation only
+```
+
+**2. Add the data**
+
+Download [`fashion-product-images-small.zip`](https://www.kaggle.com/datasets/paramaggarwal/fashion-product-images-small) into
+`data/`, then extract it. The catalog and query splits are already in the repo.
+
+```powershell
+Expand-Archive data\fashion-product-images-small.zip data\raw
+```
+
+**3. Start MLflow and Qdrant**
+
+```powershell
+docker compose up -d
+```
+
+**4. Export and register the model**
+
+```powershell
+python -m export.export_onnx
+python -m export.register export/clip_vitb32_image.onnx --arch ViT-B-32 --p5 0.834 --embed-p99-ms 59.9
+```
+
+The metrics are from an earlier local run. The command prints the registered version, which is `1` on a fresh setup.
+
+**5. Index the catalog** (5,000 images)
+
+```powershell
+$env:MODEL_VERSION = "1"
+python -m indexer.build_index
+```
+
+**6. Start the API** (same terminal, so `MODEL_VERSION` is still set)
+
+```powershell
+uvicorn app.main:app --port 8000
+```
+
+**7. Search** (second terminal)
+
+```powershell
+curl.exe http://localhost:8000/healthz
+curl.exe -F "file=@data/raw/images/31914.jpg" "http://localhost:8000/search?k=5"
+```
+
+Interactive docs are at `http://localhost:8000/docs`, and metrics are at `/metrics`.
+
+**Run the checks**
+
+```powershell
+pytest -q
+python -m eval.evaluate export/clip_vitb32_image.onnx catalog_v1   # precision@5 and latency
+```
 
 ## model lifecycle ⭑.ᐟ
 
