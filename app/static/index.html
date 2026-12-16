@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StyleLens</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem; }
+  h1 { margin: 0; }
+  h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+  #serving { font-family: ui-monospace, monospace; }
+  .row { display: flex; flex-wrap: wrap; gap: 1rem; }
+  figure { margin: 0; width: 140px; }
+  img { width: 140px; height: 180px; object-fit: contain; background: #fff; border: 1px solid #8886; border-radius: 6px; }
+  figcaption { font-size: .85rem; }
+  #samples button { padding: 0; border: 0; background: none; cursor: pointer; }
+  #samples img { width: 70px; height: 90px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>StyleLens</h1>
+  <span id="serving">connecting…</span>
+</header>
+
+<h2><label for="file">Upload a clothing photo</label></h2>
+<input id="file" type="file" accept="image/*">
+
+<h2>Or try a held-out image</h2>
+<div id="samples" class="row"></div>
+
+<p id="status" role="status"></p>
+<div id="output" hidden>
+  <h2>Query</h2>
+  <figure><img id="query" alt="Query image"></figure>
+  <h2>Most similar</h2>
+  <div id="results" class="row"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const SAMPLES = [54014, 10626, 11006, 11398, 29167]; // from data/queries.csv, so never in the index
+let latest = 0;
+
+async function search(blob) {
+  const id = ++latest; // ignore replies to older searches
+  URL.revokeObjectURL($("query").src);
+  $("query").src = URL.createObjectURL(blob);
+  $("results").replaceChildren();
+  $("output").hidden = false;
+  $("status").textContent = "Searching…";
+  const body = new FormData();
+  body.append("file", blob, "query");
+  const t0 = performance.now();
+  try {
+    const r = await fetch("/search?k=5", { method: "POST", body });
+    if (!r.ok) throw new Error(r.status === 400 ? "That file is not a valid image." : `Search failed (${r.status}).`);
+    const data = await r.json();
+    if (id !== latest) return;
+    $("status").textContent = `Model v${data.model_version}, ${Math.round(performance.now() - t0)} ms`;
+    $("results").replaceChildren(...data.results.map(card));
+  } catch (e) {
+    if (id === latest) $("status").textContent = e.message;
+  }
+}
+
+function card(hit) {
+  const fig = document.createElement("figure");
+  const img = document.createElement("img");
+  img.src = `/images/${hit.id}`;
+  img.alt = hit.articleType;
+  const cap = document.createElement("figcaption");
+  cap.textContent = `${hit.articleType} · ${hit.score.toFixed(3)}`;
+  fig.append(img, cap);
+  return fig;
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/healthz", { cache: "no-store" });
+    if (!r.ok) throw new Error();
+    const h = await r.json();
+    $("serving").textContent = `model v${h.model_version} · ${h.collection}`;
+  } catch {
+    $("serving").textContent = "API unreachable";
+  }
+  setTimeout(poll, 2000);
+}
+
+$("file").addEventListener("change", (e) => e.target.files[0] && search(e.target.files[0]));
+for (const id of SAMPLES) {
+  const b = document.createElement("button");
+  const img = document.createElement("img");
+  img.src = `/images/${id}`;
+  img.alt = `Search with sample ${id}`;
+  b.append(img);
+  b.addEventListener("click", async () => {
+    try {
+      const r = await fetch(img.src);
+      if (!r.ok) throw new Error();
+      search(await r.blob());
+    } catch {
+      $("status").textContent = "Sample image unavailable.";
+    }
+  });
+  $("samples").append(b);
+}
+poll();
+</script>
+</body>
+</html>

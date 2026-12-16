@@ -85,6 +85,7 @@ def test_search_returns_k_and_normalizes_query(client):
     r = c.post("/search?k=3", files={"file": ("a.png", png_bytes(), "image/png")})
     assert r.status_code == 200
     assert len(r.json()["results"]) == 3
+    assert r.json()["model_version"] == "3"
     assert np.isclose(np.linalg.norm(q.query), 1.0, atol=1e-5)  # must match indexer
 
 
@@ -99,6 +100,22 @@ def test_k_bounds(client, k):
     c, _ = client
     r = c.post(f"/search?k={k}", files={"file": ("a.png", png_bytes(), "image/png")})
     assert r.status_code == 422
+
+
+def test_index_page_is_served(client):
+    c, _ = client
+    r = c.get("/")
+    assert r.status_code == 200
+    assert "StyleLens" in r.text
+
+
+def test_images(client, monkeypatch, tmp_path):
+    c, _ = client
+    monkeypatch.setattr(m, "IMAGE_DIR", tmp_path)
+    (tmp_path / "7.jpg").write_bytes(b"jpg")
+    assert c.get("/images/7").content == b"jpg"
+    assert c.get("/images/8").status_code == 404
+    assert c.get("/images/..%5Csecret").status_code in (404, 422)
 
 
 def test_metrics_exposed(client):

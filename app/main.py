@@ -2,11 +2,13 @@ import io
 import os
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 import numpy as np
 import onnxruntime as ort
 from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from PIL import Image
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, Info, generate_latest
 from qdrant_client import QdrantClient
@@ -19,6 +21,8 @@ MODEL_ALIAS = os.getenv("MODEL_ALIAS", "champion")
 MODEL_VERSION = os.getenv("MODEL_VERSION")  # if set, pins a version, ignores alias
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 COLLECTION = os.getenv("COLLECTION")  # override; default is derived from the model version
+IMAGE_DIR = Path(os.getenv("IMAGE_DIR", "data/raw/images"))  # demo UI only
+INDEX_HTML = Path(__file__).parent / "static" / "index.html"
 MODEL_INFO = Info("stylelens_model", "Loaded embedding model")
 
 LAT = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5)
@@ -69,6 +73,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="StyleLens", lifespan=lifespan)
 
 
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(INDEX_HTML)
+
+
+@app.get("/images/{item_id}", include_in_schema=False)
+def image(item_id: int):  # int, so the path cannot escape IMAGE_DIR
+    path = IMAGE_DIR / f"{item_id}.jpg"
+    if not path.is_file():
+        raise HTTPException(404, "image not found")
+    return FileResponse(path)
+
+
 @app.get("/healthz")
 def healthz():
     return {
@@ -112,8 +129,9 @@ def search(
     REQS.labels("200").inc()
 
     return {
+        "model_version": state["version"],
         "results": [
             {"id": h.id, "score": h.score, "articleType": h.payload.get("articleType")}
             for h in hits
-        ]
+        ],
     }

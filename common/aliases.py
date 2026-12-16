@@ -24,4 +24,3 @@ def point_alias(client: QdrantClient, alias: str, coll: str, live: str | None) -
         CreateAliasOperation(create_alias=CreateAlias(alias_name=alias, collection_name=coll))
     )
     client.update_collection_aliases(change_aliases_operations=ops)
-    return None

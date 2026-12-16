@@ -36,6 +36,10 @@ spec:
             - name: COLLECTION
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.imagesHostPath }}
+            - name: IMAGE_DIR
+              value: /srv/images
+            {{- end }}
           startupProbe:
             httpGet:
               path: /healthz
@@ -61,6 +65,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.imagesHostPath }}
+            - name: images
+              mountPath: /srv/images
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- with .Values.imagesHostPath }}
+        - name: images
+          hostPath:
+            path: {{ . }}
+            type: Directory
+        {{- end }}
