@@ -9,16 +9,9 @@ import sys
 
 from PIL import Image
 from qdrant_client import QdrantClient
-from qdrant_client.models import (
-    CreateAlias,
-    CreateAliasOperation,
-    DeleteAlias,
-    DeleteAliasOperation,
-    Distance,
-    PointStruct,
-    VectorParams,
-)
+from qdrant_client.models import Distance, PointStruct, VectorParams
 
+from common.aliases import alias_target, point_alias
 from common.embed import Embedder
 from common.registry import resolve
 
@@ -29,23 +22,6 @@ BATCH = int(os.getenv("BATCH", "64"))
 PROMOTE = os.getenv("PROMOTE", "false").lower() == "true"
 MODEL_VERSION = os.environ["MODEL_VERSION"]  # required: registry version N
 MODEL_PATH = os.getenv("MODEL_PATH")  # dev override: skip the registry
-
-
-def alias_target(client: QdrantClient, alias: str) -> str | None:
-    for a in client.get_aliases().aliases:
-        if a.alias_name == alias:
-            return a.collection_name
-    return None
-
-
-def point_alias(client: QdrantClient, alias: str, coll: str, live: str | None) -> None:
-    ops = []
-    if live:
-        ops.append(DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias)))
-    ops.append(
-        CreateAliasOperation(create_alias=CreateAlias(collection_name=coll, alias_name=alias))
-    )
-    client.update_collection_aliases(change_aliases_operations=ops)  # one request = atomic
 
 
 def main() -> None:
