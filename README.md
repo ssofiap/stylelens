@@ -1,6 +1,6 @@
 # stylelens
 
-Fashion visual search with a production-style ML lifecycle: model registry, CI evaluation gate, blue/green vector-index swap, and drift monitoring on Kubernetes 
+Fashion visual search.
 
 > Status: work in progress ⋆˚࿔
 
@@ -8,214 +8,191 @@ Fashion visual search with a production-style ML lifecycle: model registry, CI e
 
 Upload a clothing photo and get the most visually similar catalog items back.
 
-- Versioned embedding models in an MLflow registry (`champion` / `candidate` aliases)
-- CI that blocks promotion if retrieval quality or latency regresses
-- Zero-downtime embedding-model upgrades via Qdrant collection aliases, with rollback
-- Prometheus/Grafana monitoring of latency and unlabeled drift signals
-
 ## architecture ⭑.ᐟ
 
 ```
                  +-----------------+
- git push -----> | GitHub Actions  |--- lint, tests, eval gate, build image ---> GHCR
+ git push -----> | GitHub Actions  |--- lint, tests, build image ---> GHCR
                  +-----------------+
-                          |
-                          v
+
 +-----------+    +------------------+     +--------------------+
 |  Client   |--->|  FastAPI service |---->|  Qdrant            |
-| (curl/UI) |    |  /search         |     |  alias: catalog -> |
-+-----------+    |  /healthz        |     |  catalog_v{N}      |
+| (curl/UI) |    |  /search         |     |  catalog_v{N}      |
++-----------+    |  /healthz        |     |                    |
                  |  /metrics        |     +--------------------+
                  |  ONNX CLIP       |               ^
                  +--------+---------+               |
                           |                +--------+---------+
                           |                |  Indexer Job     |
-              resolve     |                |  (K8s Job):      |
-              `champion`  v                |  embed catalog   |
+              load        |                |  (K8s Job):      |
+              model v{N}  v                |  embed catalog   |
                  +------------------+      |  with model v{N} |
                  |  MLflow registry |----->+------------------+
                  |  ONNX artifacts, |
                  |  eval metrics    |
                  +------------------+
-
- Prometheus <--- /metrics ---  FastAPI        Grafana <--- Prometheus
 ```
+
+API, Qdrant and the indexer run in kind. MLflow runs in Docker Compose.
 
 ## stack ⭑.ᐟ
 
 | Layer | Choice |
 |---|---|
-| Embedding model | CLIP ViT-B/32 exported to ONNX (512-d), CPU inference |
-| Vector DB | Qdrant (collection aliases for index swaps) |
+| Embedding model | CLIP ViT-B/32 exported to ONNX (512-d), CPU |
+| Vector DB | Qdrant, one collection per model version |
 | Registry / tracking | MLflow |
 | API | FastAPI, Uvicorn |
 | Packaging | Multi-stage Docker, pinned dependencies |
 | CI/CD | GitHub Actions, GHCR |
 | Orchestration | Kubernetes (kind), Helm |
-| Observability | Prometheus, Grafana |
-| Load testing | k6 or Locust |
+| Frontend | One static HTML page served by the API |
+| Metrics | Prometheus client |
 
 ## repository layout ⭑.ᐟ
 
 ```
 stylelens/
-  app/                 FastAPI service (inference, search, metrics)
+  app/                 FastAPI service and web UI
+  common/              Shared code: preprocessing, embedding, registry, aliases, promotion
+  data/                Catalog and query splits (images not included)
   indexer/             Catalog embedding + Qdrant upsert job
-  eval/                Offline evaluation (precision@k, latency)
+  eval/                Offline evaluation and promotion gate
   export/              PyTorch -> ONNX export and registration
+  scripts/             promote / rollback
+  tests/
   deploy/
-    helm/              Charts: api, qdrant, indexer
+    helm/              Charts: api, indexer; values for the Qdrant chart
     kind/              Local cluster config
-    grafana/           Dashboards (JSON)
-    prometheus/        Alert rules
-  .github/workflows/   CI pipeline
-  Makefile
+  .github/workflows/   CI
 ```
 
 ## quickstart ⭑.ᐟ
- Runs locally with Docker Compose. Commands are for Windows PowerShell, from the repo root. The Helm charts in `deploy/` are still in progress.
 
-**Prerequisites:** Python 3.12+, Docker Desktop
-
-**1. Install**
+Windows PowerShell, from the repo root. Needs Python 3.12+ and Docker Desktop.
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
+# 1. install
+python -m venv .venv; .venv\Scripts\Activate.ps1
 pip install -r requirements.txt -r requirements-dev.txt
-pip install torch open_clip_torch onnx pandas   # export and evaluation only
-```
+pip install torch open_clip_torch onnx pandas   # export and eval only
 
-**2. Add the data**
-
-Download [`fashion-product-images-small.zip`](https://www.kaggle.com/datasets/paramaggarwal/fashion-product-images-small) into
-`data/`, then extract it. The catalog and query splits are already in the repo.
-
-```powershell
+# 2. data: download fashion-product-images-small.zip (link below) into data/
 Expand-Archive data\fashion-product-images-small.zip data\raw
-```
 
-**3. Start MLflow and Qdrant**
-
-```powershell
+# 3. MLflow + Qdrant
 docker compose up -d
-```
 
-**4. Export and register the model**
-
-```powershell
+# 4. export and register v1 (metrics from an earlier local run)
 python -m export.export_onnx
-python -m export.register export/clip_vitb32_image.onnx --arch ViT-B-32 --p5 0.834 --embed-p99-ms 59.9
-```
+python -m export.register export/clip_vitb32_image.onnx --arch ViT-B-32 --pretrained laion2b_s34b_b79k --p5 0.834 --embed-p99-ms 59.9
 
-The metrics are from an earlier local run. The command prints the registered version, which is `1` on a fresh setup.
-
-**5. Index the catalog** (5,000 images)
-
-```powershell
+# 5. index the catalog, make v1 champion
 $env:MODEL_VERSION = "1"
 python -m indexer.build_index
-```
+python -m common.promote move 1
 
-**6. Start the API** (same terminal, so `MODEL_VERSION` is still set)
-
-```powershell
+# 6. run the API (same terminal)
 uvicorn app.main:app --port 8000
 ```
 
-**7. Search** (second terminal)
+Open `http://localhost:8000`, or:
 
 ```powershell
-curl.exe http://localhost:8000/healthz
 curl.exe -F "file=@data/raw/images/31914.jpg" "http://localhost:8000/search?k=5"
 ```
 
-Interactive docs are at `http://localhost:8000/docs`, and metrics are at `/metrics`.
+Docs at `/docs`, metrics at `/metrics`.
 
-**Run the checks**
+**checks**
 
 ```powershell
 pytest -q
-python -m eval.evaluate export/clip_vitb32_image.onnx catalog_v1   # precision@5 and latency
+python -m eval.evaluate export/clip_vitb32_image.onnx catalog_v1
 ```
+
+**upgrade the model**
+
+```powershell
+python -m export.export_onnx --pretrained openai --out export/v2/clip_vitb32_openai_image.onnx
+python -m export.register export/v2/clip_vitb32_openai_image.onnx --arch ViT-B-32 --pretrained openai
+$env:MODEL_VERSION = "<N>"; python -m indexer.build_index
+.\scripts\promote.ps1 -Local     # gate, switch the API, move aliases
+.\scripts\rollback.ps1 -Local    # back to previous, no reindex
+python -m common.promote show
+```
+
+### run on Kubernetes
+
+Needs `kind`, `kubectl`, `helm`, and steps 1-4 above. Copy `deploy/kind/cluster.example.yaml` to `deploy/kind/cluster.yaml` and set `hostPath` to your `data` folder.
+
+```powershell
+kind create cluster --name stylelens --config deploy/kind/cluster.yaml
+helm repo add qdrant https://qdrant.github.io/qdrant-helm
+helm install qdrant qdrant/qdrant --version 1.20.1 -f deploy/helm/qdrant-values.yaml --wait
+
+$TAG = "sha-$(git rev-parse --short HEAD)"
+docker build --provenance=false -t "ghcr.io/ssofiap/stylelens:$TAG" .
+kind load docker-image "ghcr.io/ssofiap/stylelens:$TAG" --name stylelens
+
+# index (~4 min), then the API (refuses to start without its collection)
+helm install indexer deploy/helm/stylelens-indexer --set image.tag=$TAG --set-string model.version=1
+kubectl wait --for=condition=complete job/indexer-v1 --timeout=30m
+helm upgrade --install stylelens-api deploy/helm/stylelens-api --set image.tag=$TAG --set-string model.version=1 --wait --timeout 5m
+
+# point the scripts at the cluster's Qdrant (6333 is the Compose one)
+Start-Job { kubectl port-forward svc/qdrant 16333:6333 }
+$env:QDRANT_URL = "http://localhost:16333"
+python -m common.promote move 1   # later versions: .\scripts\promote.ps1
+```
+
+Open `http://localhost:8080`.
 
 ## model lifecycle ⭑.ᐟ
 
-1. **Export**: the embedding model is exported to ONNX and logged to MLflow with its eval metrics.
-2. **Candidate**: a new version receives the `candidate` alias.
-3. **Index**: the indexer Job embeds the catalog with that version into a new collection `catalog_vN`.
-4. **Gate**: CI runs offline evaluation against the holdout set and compares with `champion`.
-5. **Promote**: if the gate passes, the Qdrant alias `catalog` is repointed to `catalog_vN` and MLflow `champion` moves to the new version.
-6. **Rollback**: repoint the alias back to the previous collection. No reindex is needed, because the old collection is retained until explicitly deleted.
+1. **register**: export to ONNX, log to MLflow, alias `candidate`
+2. **index**: the indexer Job builds and verifies `catalog_vN`. It never moves aliases.
+3. **gate**: `eval/gate.py` runs candidate and champion on the same holdout, each against its own collection. Blocks if precision@5 drops > 0.01 or embed p99 rises > 20%. Results go to MLflow; the version is tagged `gate=pass|fail`.
+4. **promote**: `scripts/promote.ps1` gates, rolls out the API on vN with `helm upgrade --wait`, then moves `champion` and the Qdrant `catalog` alias. Old champion becomes `previous`.
+5. **rollback**: same rollout for `previous`. Old collections are kept, so no reindex.
 
-A new embedding model changes the vector space, so queries embedded with model N cannot search an index built with model M. The API therefore resolves the model version and the collection together; they are never swapped independently.
+The API loads a model version and its own collection together, never through the alias: vectors from different models aren't comparable.
+
+Promote and rollback are unit tested but not yet run end to end (the only candidate so far failed the gate).
 
 ## evaluation ⭑.ᐟ
 
-- **Data:** [Fashion Product Images Dataset](https://www.kaggle.com/datasets/paramaggarwal/fashion-product-images-dataset). Catalog subset (up to 5k images) and a fixed holdout of about 500 queries. MIT license. Must be downloaded and added to `data/` folder : `fashion-product-images-small.zip`.
-- **Metric:** precision@k, where a result is relevant if it shares the query's article type. This is a coarse proxy for visual similarity; it does not capture color, pattern or style.
-- **Gate:** CI fails if precision@k falls below the current champion's, or if p99 latency regresses beyond a set margin. 
+- **Data:** [Fashion Product Images (small)](https://www.kaggle.com/datasets/paramaggarwal/fashion-product-images-small), MIT. 5k catalog images, 500 held-out queries.
+- **Metric:** precision@5, relevant = same article type. Coarse: ignores color, pattern, style. Random picks score ~0.057.
 
-| Model | Format | precision@5 | embed p50 (ms) | embed p99 (ms) | search p99 (ms) |
-|---|---|---|---|---|---|
-| CLIP ViT-B/32 | PyTorch | TBD | TBD | TBD | TBD |
-| CLIP ViT-B/32 | ONNX | TBD | TBD | TBD | TBD |
-| CLIP ViT-B/16 (candidate) | ONNX | TBD | TBD | TBD | TBD |
+| Model | precision@5 | embed p50 / p99 (ms) | search p50 / p99 (ms) |
+|---|---|---|---|
+| v1 ViT-B/32 `laion2b_s34b_b79k` | 0.834 | 29.3 / 59.9 | 6.8 / 44.1 |
 
-Benchmark setup (**TBD PROGRESSIVLEY**): 
-- CPU model: Intel(R) Core(TM) Ultra 7 258V
-- Number of queries: 500 
-- More: (concurrency, warm-up)
+First gate run, v3 (`openai`) vs champion v1, same run:
+
+| Model | precision@5 | embed p99 (ms) |
+|---|---|---|
+| v1 champion | 0.834 | 74.9 |
+| v3 candidate | 0.792 | 55.3 |
+
+Blocked: -0.042 precision@5. v1's p99 moved from 59.9 to 74.9 between runs on the same laptop, which is why the latency check compares against a champion measured in the same run.
+
+Setup: Intel Core Ultra 7 258V, local (not in k8s), 500 queries one at a time, first 10 excluded, embed time includes preprocessing.
 
 ## monitoring ⭑.ᐟ
 
-Exposed at `/metrics`:
+| Metric | Type |
+|---|---|
+| `stylelens_request_seconds` | histogram, end-to-end search latency |
+| `stylelens_embed_seconds` | histogram, preprocessing + inference |
+| `stylelens_search_seconds` | histogram, vector search |
+| `stylelens_requests_total{status}` | counter |
+| `stylelens_top1_similarity` | histogram, best-match cosine similarity |
+| `stylelens_model_info` | serving model and collection |
 
-| Metric | Type | Purpose |
-|---|---|---|
-| `request_latency_seconds` | histogram | End-to-end latency |
-| `embed_latency_seconds` | histogram | Model inference time |
-| `search_latency_seconds` | histogram | Vector search time |
-| `top1_similarity` | histogram | Distribution of best-match cosine similarity |
-| `input_brightness`, `input_pixels` | histogram | Input image statistics |
-| `drift_psi{feature}` | gauge | PSI against a reference window |
-| `model_version_info` | gauge | Serving model/collection version |
-
-**Drift without labels.** Retrieval has no ground truth in production, so drift is tracked on proxies: the top-1 similarity distribution and input image statistics, each compared with a reference window using the Population Stability Index:
-
-```
-PSI = sum_i (p_i - q_i) * ln(p_i / q_i)
-```
-
-where `p_i` and `q_i` are the reference and current fractions in bin `i`. A common rule of thumb treats PSI above 0.2 as a significant shift; this project uses a threshold of **TBD** and alerts through a Prometheus rule. PSI on proxies indicates that inputs or similarity behavior changed, not that quality dropped.
-
-## design decisions ⭑.ᐟ
-
-| Decision | Rationale | Alternative considered |
-|---|---|---|
-| ONNX Runtime on CPU | Lower latency and smaller image than PyTorch; no GPU needed at this scale | PyTorch eager, Triton (heavier than needed) |
-| Qdrant collection aliases | Atomic index swap and cheap rollback | Overwriting one collection (no rollback) |
-| Offline eval as a CI gate | Prevents promoting a worse model automatically | Manual review |
-| Label-based precision@k | Cheap, reproducible, automatable | Human relevance judgments (not feasible here) |
-| Reindex as a Job | Reproducible, observable, retryable | Reindex inside the API at startup |
-
-**TBD**: add measured trade-offs after benchmarking.
-
-## limitations ⭑.ᐟ
-
-- Precision@k with category labels does not measure fine-grained visual similarity.
-- The catalog is a small subset; behavior at millions of items (ANN recall, sharding, index build time) is untested.
-- Single-node kind cluster; no multi-zone availability, autoscaling under real load, or cloud deployment.
-- Drift signals are proxies and have not been validated against real quality degradation.
-- CPU-only inference.
-
-## future work ⭑.ᐟ
-
-- ArgoCD for GitOps sync of the Helm releases
-- Terraform and managed Kubernetes deployment
-- Canary traffic split between two model versions with online comparison
-- Fine-tuning on catalog data and re-running the promotion gate
+Nothing scrapes them yet. Drift (planned): PSI on top-1 similarity and input image stats against a reference window. No labels in production, so these are proxies.
 
 ## license and data ⭑.ᐟ
 
-Code: MIT. Images are not redistributed in this repository.
+Code: MIT. Images are not redistributed.
