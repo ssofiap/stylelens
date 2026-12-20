@@ -1,6 +1,6 @@
 """Promotion gate: measure `candidate` and `champion` on the same holdout, block regressions.
 
-python -m eval.gate [--p5-margin 0.01] [--p99-ratio 1.2]
+python -m eval.gate [--candidate N] [--p5-margin 0.01] [--p99-ratio 1.2]
 
 Each model is evaluated against its own collection (catalog_vN): a model can only be measured
 in its own vector space. Exit code 0 = candidate may be promoted, 1 = blocked.
@@ -44,6 +44,7 @@ def _champion_exists(client: MlflowClient) -> bool:
 
 def main() -> int:
     p = argparse.ArgumentParser()
+    p.add_argument("--candidate", help="version to gate (default: the `candidate` alias)")
     p.add_argument("--p5-margin", type=float, default=0.01, help="allowed precision@5 drop")
     p.add_argument("--p99-ratio", type=float, default=1.2, help="allowed embed p99 slowdown")
     a = p.parse_args()
@@ -55,7 +56,7 @@ def main() -> int:
     mlflow.set_experiment("stylelens")
     client = MlflowClient()
 
-    cand_path, cand_v = resolve(alias="candidate")
+    cand_path, cand_v = resolve(alias="candidate", version=a.candidate)
     if not _champion_exists(client):
         print(f"no champion yet: v{cand_v} passes by default")
         return 0
