@@ -1,6 +1,6 @@
-"""Build catalog_v{N} with registry model version N, verify it, optionally promote.
+"""Build catalog_v{N} with registry model version N and verify it.
 
-Promotion = atomically repointing the alias. The previous collection is kept for rollback.
+It never moves aliases: promotion goes through the gate and `common.promote` only.
 """
 
 import csv
@@ -11,7 +11,7 @@ from PIL import Image
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointStruct, VectorParams
 
-from common.aliases import alias_target, point_alias
+from common.aliases import alias_target
 from common.embed import Embedder
 from common.registry import resolve
 
@@ -19,7 +19,6 @@ QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 CATALOG_CSV = os.getenv("CATALOG_CSV", "data/catalog.csv")
 ALIAS = os.getenv("ALIAS", "catalog")
 BATCH = int(os.getenv("BATCH", "64"))
-PROMOTE = os.getenv("PROMOTE", "false").lower() == "true"
 MODEL_VERSION = os.environ["MODEL_VERSION"]  # required: registry version N
 MODEL_PATH = os.getenv("MODEL_PATH")  # dev override: skip the registry
 
@@ -32,7 +31,7 @@ def main() -> None:
         sys.exit(f"{coll} is live behind '{ALIAS}'; refusing to rebuild it in place")
 
     path = MODEL_PATH or resolve(version=MODEL_VERSION)[0]
-    emb = Embedder(path)
+    emb = Embedder.from_path(path)
     with open(CATALOG_CSV, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
 
@@ -62,13 +61,7 @@ def main() -> None:
     n = client.count(coll, exact=True).count
     if n != len(rows):
         sys.exit(f"{coll}: {n} points, expected {len(rows)}; alias not moved")
-    print(f"{coll}: {n} points OK", flush=True)
-
-    if live is None or PROMOTE:
-        point_alias(client, ALIAS, coll, live)
-        print(f"alias '{ALIAS}': {live} -> {coll}")
-    else:
-        print(f"alias '{ALIAS}' left on {live}; set PROMOTE=true to switch")
+    print(f"{coll}: {n} points OK; gate and promote it with scripts/promote.ps1", flush=True)
 
 
 if __name__ == "__main__":

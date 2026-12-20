@@ -26,8 +26,6 @@ spec:
               value: {{ required "model.version is required" .Values.model.version | quote }}
             - name: QDRANT_URL
               value: {{ .Values.qdrantUrl | quote }}
-            - name: PROMOTE
-              value: {{ .Values.promote | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
