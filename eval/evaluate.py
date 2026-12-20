@@ -25,7 +25,7 @@ def evaluate(
     queries_csv: str = "data/queries.csv",
     k: int = K,
 ) -> dict:
-    emb = Embedder(onnx_path)
+    emb = Embedder.from_path(onnx_path)
     client = QdrantClient(url=qdrant_url)
     prec, lat = [], []
     for r in pd.read_csv(queries_csv).itertuples():

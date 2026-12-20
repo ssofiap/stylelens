@@ -6,9 +6,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import app.main as m
+from common.embed import Embedder
 
 
 class FakeSession:
+    def get_inputs(self):
+        return [type("Input", (), {"name": "x"})()]
+
     def run(self, _outputs, feeds):
         (x,) = feeds.values()
         assert x.shape == (1, 3, 224, 224)
@@ -41,8 +45,7 @@ class FakeQdrant:
 @pytest.fixture
 def client(monkeypatch):
     q = FakeQdrant()
-    monkeypatch.setitem(m.state, "sess", FakeSession())
-    monkeypatch.setitem(m.state, "input", "x")
+    monkeypatch.setitem(m.state, "embedder", Embedder(FakeSession()))
     monkeypatch.setitem(m.state, "qdrant", q)
     monkeypatch.setitem(m.state, "version", "3")
     monkeypatch.setitem(m.state, "collection", "catalog_v3")

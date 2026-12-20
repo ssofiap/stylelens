@@ -5,15 +5,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-import numpy as np
-import onnxruntime as ort
 from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, Info, generate_latest
 from qdrant_client import QdrantClient
 
-from common.preprocess import preprocess  # SAME function the indexer uses
+from common.embed import Embedder  # SAME embed path the indexer uses
 from common.registry import MODEL_NAME, resolve
 
 MODEL_PATH = os.getenv("MODEL_PATH")  # dev override: skip the registry
@@ -64,9 +62,8 @@ async def lifespan(app: FastAPI):
     MODEL_INFO.info(
         {"name": MODEL_NAME, "version": state["version"], "collection": state["collection"]}
     )
-    state["sess"] = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-    state["input"] = state["sess"].get_inputs()[0].name
-    state["sess"].run(None, {state["input"]: np.zeros((1, 3, 224, 224), np.float32)})  # warm-up
+    state["embedder"] = Embedder.from_path(path)
+    state["embedder"].embed([Image.new("RGB", (224, 224))])  # warm-up
     yield
 
 
@@ -113,9 +110,7 @@ def search(
         raise HTTPException(400, "not a valid image") from None
 
     t1 = time.perf_counter()
-    x = preprocess(img).astype(np.float32)[None, ...]
-    v = state["sess"].run(None, {state["input"]: x})[0][0]
-    v = v / np.linalg.norm(v)  # must match the indexer
+    v = state["embedder"].embed([img])[0]  # unit length, like the indexed vectors
     t2 = time.perf_counter()
     hits = state["qdrant"].query_points(state["collection"], query=v.tolist(), limit=k).points
     t3 = time.perf_counter()
